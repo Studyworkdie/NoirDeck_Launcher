@@ -12,6 +12,7 @@ import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Paint;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -24,20 +25,25 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.TextUtils;
+import android.util.Xml;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.widget.ArrayAdapter;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedDispatcher;
-import org.json.JSONArray;
 import org.json.JSONObject;
+import org.xmlpull.v1.XmlPullParser;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
+import java.io.StringReader;
 import java.io.StringWriter;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -56,6 +62,8 @@ import java.util.concurrent.Executors;
 public class HomeActivity extends Activity {
     // Weather location (Open-Meteo, no API key). Default is Bratislava; change to your city.
     private static final double LAT = 48.1486, LON = 17.1077;
+    // News: Google News RSS limited to aktuality.sk. If you find the direct RSS link on aktuality.sk, put it here.
+    private static final String NEWS_FEED = "https://news.google.com/rss/search?q=site:aktuality.sk&hl=sk&gl=SK&ceid=SK:sk";
     private static final long REFRESH_MS = 10 * 60 * 1000L;
     private static final String UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36 NoirDeck/1.0";
 
@@ -86,7 +94,9 @@ public class HomeActivity extends Activity {
 
     private static class AppEntry {
         final String label, pkg;
-        AppEntry(String label, String pkg) { this.label = label; this.pkg = pkg; }
+        final ResolveInfo ri;
+        Drawable icon; // loaded lazily, only for rows that are shown
+        AppEntry(String label, String pkg, ResolveInfo ri) { this.label = label; this.pkg = pkg; this.ri = ri; }
     }
 
     private int dp(float n) { return (int)(n * getResources().getDisplayMetrics().density + 0.5f); }
@@ -211,13 +221,13 @@ public class HomeActivity extends Activity {
             runOnUiThread(() -> {
                 weatherTemp.setText(temp);
                 weatherDesc.setText(desc);
-                weatherTime.setText("Updated " + stamp() + "  ·  tap to refresh");
+                weatherTime.setText("Updated " + stamp() + "  ·  hold to refresh");
             });
         } catch (Exception e) {
             runOnUiThread(() -> {
                 weatherTemp.setText("—");
                 weatherDesc.setText("Unavailable");
-                weatherTime.setText("Tap to retry");
+                weatherTime.setText("Hold to retry");
             });
         }
     }
@@ -260,18 +270,42 @@ public class HomeActivity extends Activity {
 
     private void loadNews() {
         try {
-            JSONArray ids = new JSONArray(httpGet("https://hacker-news.firebaseio.com/v0/topstories.json"));
-            for (int i = 0; i < 3; i++) {
-                long id = ids.getLong(i);
-                JSONObject item = new JSONObject(httpGet("https://hacker-news.firebaseio.com/v0/item/" + id + ".json"));
+            String xml = httpGet(NEWS_FEED);
+            List<String[]> items = new ArrayList<>(); // each: {title, link, pubDate}
+            XmlPullParser p = Xml.newPullParser();
+            p.setInput(new StringReader(xml));
+            boolean inItem = false;
+            String tag = null, title = null, link = null, pub = null;
+            for (int ev = p.getEventType(); ev != XmlPullParser.END_DOCUMENT && items.size() < 3; ev = p.next()) {
+                if (ev == XmlPullParser.START_TAG) {
+                    tag = p.getName();
+                    if ("item".equals(tag)) { inItem = true; title = null; link = null; pub = null; }
+                } else if (ev == XmlPullParser.TEXT && inItem && tag != null) {
+                    String t = p.getText();
+                    if ("title".equals(tag)) title = (title == null ? "" : title) + t;
+                    else if ("link".equals(tag)) link = (link == null ? "" : link) + t;
+                    else if ("pubDate".equals(tag)) pub = (pub == null ? "" : pub) + t;
+                } else if (ev == XmlPullParser.END_TAG) {
+                    if ("item".equals(p.getName())) {
+                        if (title != null && link != null) {
+                            items.add(new String[]{cleanTitle(title), link.trim(), pub == null ? "" : pub.trim()});
+                        }
+                        inItem = false;
+                    }
+                    tag = null;
+                }
+            }
+            if (items.isEmpty()) throw new IOException("no news items");
+            for (int i = 0; i < items.size(); i++) {
+                String[] it = items.get(i);
                 final int idx = i;
-                final String title = item.optString("title", "(untitled)");
-                final String url = item.optString("url", "https://news.ycombinator.com/item?id=" + id);
-                final String meta = item.optInt("score", 0) + " points · " + item.optInt("descendants", 0) + " comments";
+                final String t = it[0], u = it[1];
+                String time = formatTime(it[2]);
+                final String m = time.isEmpty() ? "aktuality.sk" : "aktuality.sk  ·  " + time;
                 runOnUiThread(() -> {
-                    newsTitle[idx].setText(title);
-                    newsMeta[idx].setText(meta);
-                    newsUrl[idx] = url;
+                    newsTitle[idx].setText(t);
+                    newsMeta[idx].setText(m);
+                    newsUrl[idx] = u;
                 });
             }
         } catch (Exception e) {
@@ -281,13 +315,29 @@ public class HomeActivity extends Activity {
         }
     }
 
+    // Google News titles end with " - Aktuality.sk"; the source is already shown in the meta line.
+    private static String cleanTitle(String t) {
+        String s = t.trim();
+        String suffix = " - Aktuality.sk";
+        return s.endsWith(suffix) ? s.substring(0, s.length() - suffix.length()) : s;
+    }
+
+    private static String formatTime(String pubDate) {
+        try {
+            Date d = new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", Locale.US).parse(pubDate);
+            return new SimpleDateFormat("dd.MM. HH:mm", Locale.getDefault()).format(d);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     private String httpGet(String address) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
         try {
             c.setConnectTimeout(8000);
             c.setReadTimeout(8000);
             c.setRequestProperty("User-Agent", UA);
-            c.setRequestProperty("Accept", "application/json");
+            c.setRequestProperty("Accept", "application/json, application/xml, text/xml, */*");
             int code = c.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IOException("HTTP " + code);
             StringBuilder sb = new StringBuilder();
@@ -332,17 +382,55 @@ public class HomeActivity extends Activity {
         quoteChange[i].setTextColor(MUTED);
     }
 
-    // ----- Actions for tiles -----
+    // ----- Opening apps from tiles -----
+
+    // Tries the system category first (the app that declares itself as weather/gallery/music),
+    // then an installed app whose name contains one of the keywords, then the fallback.
+    private void openAppOr(String category, String[] keywords, Runnable fallback) {
+        Intent i = new Intent(Intent.ACTION_MAIN);
+        i.addCategory(category);
+        try {
+            startActivity(i);
+            return;
+        } catch (ActivityNotFoundException e) {
+            // No app declares this category; look for it by name below.
+        }
+        String pkg = findLauncherPackage(keywords);
+        if (pkg != null) launch(pkg);
+        else fallback.run();
+    }
+
+    private void openWeatherApp() {
+        openAppOr("android.intent.category.APP_WEATHER",
+            new String[]{"počasie", "pocasie", "počasí", "weather"},
+            () -> openUrl("https://www.google.com/search?q=weather"));
+    }
+
+    private void openGallery() {
+        openAppOr("android.intent.category.APP_GALLERY",
+            new String[]{"galér", "galer", "gallery", "fotk", "photos", "fotograf"},
+            () -> {
+                Intent i = new Intent(Intent.ACTION_VIEW);
+                i.setType("image/*");
+                startSafely(Intent.createChooser(i, "Gallery"), "No gallery app found");
+            });
+    }
+
+    private void openMusicApp() {
+        openAppOr("android.intent.category.APP_MUSIC",
+            new String[]{"music", "hudb", "prehr", "spotify"},
+            () -> toast("No music app installed"));
+    }
 
     private void openUrl(String url) {
         if (url == null) { toast("Still loading"); return; }
         startSafely(new Intent(Intent.ACTION_VIEW, Uri.parse(url)), "No browser found");
     }
 
-    private void openMusicApp() {
-        Intent i = new Intent(Intent.ACTION_MAIN);
-        i.addCategory(Intent.CATEGORY_APP_MUSIC);
-        startSafely(i, "No music app installed");
+    private void launch(String pkg) {
+        Intent in = getPackageManager().getLaunchIntentForPackage(pkg);
+        if (in == null) { toast("App cannot be opened"); return; }
+        startSafely(in, "App cannot be opened");
     }
 
     private void startSafely(Intent intent, String missingMsg) {
@@ -493,13 +581,13 @@ public class HomeActivity extends Activity {
         updateClock();
         gap(14);
 
-        // Row 1: halftone tile (tap = refresh everything) on the left, weather and status on the right
+        // Row 1: halftone sun (tap = gallery) on the left, weather and status on the right
         LinearLayout row1 = hRow();
         LinearLayout leftCol = column(row1);
         LinearLayout art = tile(leftCol, 194);
         art.setPadding(dp(1), dp(1), dp(1), dp(1));
         art.addView(new HalftoneView(), new LinearLayout.LayoutParams(-1, -1));
-        art.setOnClickListener(v -> refreshAll());
+        art.setOnClickListener(v -> openGallery());
 
         LinearLayout rightCol = column(row1);
         LinearLayout weather = tile(rightCol, 114);
@@ -508,9 +596,13 @@ public class HomeActivity extends Activity {
         weather.addView(weatherTemp);
         weatherDesc = text("Loading…", 11, CREAM, false);
         weather.addView(weatherDesc);
-        weatherTime = text("Tap to refresh", 8, MUTED, false);
+        weatherTime = text("Hold to refresh", 8, MUTED, false);
         weather.addView(weatherTime);
-        weather.setOnClickListener(v -> net.execute(this::loadWeather));
+        weather.setOnClickListener(v -> openWeatherApp());
+        weather.setOnLongClickListener(v -> {
+            net.execute(this::loadWeather);
+            return true;
+        });
 
         LinearLayout status = tile(rightCol, 74);
         status.addView(heading("QUICK STATUS"));
@@ -543,11 +635,12 @@ public class HomeActivity extends Activity {
             net.execute(this::loadIndex);
         });
 
-        // Full-width news list: tap a headline to open it, tap the empty area to refresh
+        // Full-width news from aktuality.sk: tap a headline to read it, tap the footer to refresh
         LinearLayout news = tile(root, 0);
-        news.addView(heading("SIGNAL / TECHNOLOGY  ·  HACKER NEWS"));
+        news.addView(heading("Aktuality.sk  ·  najnovšie správy"));
         for (int i = 0; i < 3; i++) news.addView(newsItem(i));
-        news.addView(text("Tap a headline to read it", 8, MUTED, false));
+        TextView newsFooter = text("Tap a headline to read it  ·  tap here to refresh", 8, MUTED, false);
+        news.addView(newsFooter);
         news.setOnClickListener(v -> net.execute(this::loadNews));
 
         // App index button
@@ -592,7 +685,10 @@ public class HomeActivity extends Activity {
         p.addView(quoteChange[i]);
     }
 
-    private void showApps() {
+    // ----- App list -----
+
+    // Launcher apps: sorted by name, without this app and without duplicate entries.
+    private List<AppEntry> launcherApps() {
         PackageManager pm = getPackageManager();
         Intent mainIntent = new Intent(Intent.ACTION_MAIN, null);
         mainIntent.addCategory(Intent.CATEGORY_LAUNCHER);
@@ -600,23 +696,52 @@ public class HomeActivity extends Activity {
         Set<String> seen = new HashSet<>();
         for (ResolveInfo ri : pm.queryIntentActivities(mainIntent, 0)) {
             String pkg = ri.activityInfo.packageName;
-            // Skip this launcher itself and packages that expose several launcher entries.
             if (pkg.equals(getPackageName()) || !seen.add(pkg)) continue;
-            apps.add(new AppEntry(ri.loadLabel(pm).toString(), pkg));
+            apps.add(new AppEntry(ri.loadLabel(pm).toString(), pkg, ri));
         }
         Collections.sort(apps, (a, b) -> a.label.compareToIgnoreCase(b.label));
-        String[] labels = new String[apps.size()];
-        for (int i = 0; i < apps.size(); i++) labels[i] = apps.get(i).label;
-        new AlertDialog.Builder(this)
-            .setTitle("All applications")
-            .setItems(labels, (d, which) -> launch(apps.get(which).pkg))
-            .setNegativeButton("Close", null)
-            .show();
+        return apps;
     }
 
-    private void launch(String pkg) {
-        Intent in = getPackageManager().getLaunchIntentForPackage(pkg);
-        if (in == null) return;
-        startSafely(in, "App cannot be opened");
+    private String findLauncherPackage(String[] keywords) {
+        for (AppEntry e : launcherApps()) {
+            String label = e.label.toLowerCase(Locale.ROOT);
+            for (String k : keywords) {
+                if (label.contains(k)) return e.pkg;
+            }
+        }
+        return null;
+    }
+
+    private void showApps() {
+        final PackageManager pm = getPackageManager();
+        final List<AppEntry> apps = launcherApps();
+        ArrayAdapter<AppEntry> adapter = new ArrayAdapter<AppEntry>(this, 0, apps) {
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                AppEntry e = apps.get(position);
+                if (e.icon == null) e.icon = e.ri.loadIcon(pm);
+                LinearLayout row = new LinearLayout(HomeActivity.this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(16), dp(10), dp(16), dp(10));
+                ImageView icon = new ImageView(HomeActivity.this);
+                icon.setImageDrawable(e.icon);
+                row.addView(icon, new LinearLayout.LayoutParams(dp(28), dp(28)));
+                TextView name = new TextView(HomeActivity.this);
+                name.setText(e.label);
+                name.setTextSize(15);
+                name.setTextColor(CREAM);
+                LinearLayout.LayoutParams nl = new LinearLayout.LayoutParams(0, -2, 1f);
+                nl.setMarginStart(dp(14));
+                row.addView(name, nl);
+                return row;
+            }
+        };
+        new AlertDialog.Builder(this)
+            .setTitle("All applications")
+            .setAdapter(adapter, (d, which) -> launch(apps.get(which).pkg))
+            .setNegativeButton("Close", null)
+            .show();
     }
 }
