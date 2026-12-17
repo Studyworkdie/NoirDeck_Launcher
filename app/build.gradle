@@ -3,7 +3,7 @@ plugins {
 }
 
 android {
-    namespace 'com.example.noirdeck'
+    namespace 'sk.noirdeck.launcher'
     compileSdk 34
 
     defaultConfig {
