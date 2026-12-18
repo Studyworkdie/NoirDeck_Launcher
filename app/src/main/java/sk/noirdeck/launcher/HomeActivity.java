@@ -11,6 +11,8 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -23,6 +25,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.ContactsContract;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Xml;
@@ -30,6 +33,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.widget.ArrayAdapter;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -67,7 +71,28 @@ public class HomeActivity extends Activity {
     private static final long REFRESH_MS = 10 * 60 * 1000L;
     private static final String UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36 NoirDeck/1.0";
 
-    private final int BG = Color.rgb(16,17,15), PANEL = Color.rgb(31,32,28), CREAM = Color.rgb(232,222,195), RED = Color.rgb(211,82,66), MUTED = Color.rgb(157,153,140), EDGE = Color.rgb(77,72,61);
+    // Color themes. "accent" is the main highlight, "neg" marks falling prices, "light" = dark status icons.
+    private static final ColorTheme[] THEMES = new ColorTheme[]{
+        new ColorTheme("NOIR", false,
+            Color.rgb(16,17,15), Color.rgb(31,32,28), Color.rgb(232,222,195), Color.rgb(211,82,66), Color.rgb(157,153,140), Color.rgb(77,72,61), Color.rgb(211,82,66)),
+        new ColorTheme("SYNTHWAVE", false,
+            Color.rgb(20,6,34), Color.rgb(38,10,62), Color.rgb(255,236,250), Color.rgb(255,40,160), Color.rgb(170,110,210), Color.rgb(255,40,160), Color.rgb(0,220,255)),
+        new ColorTheme("WINDOWS XP", false,
+            Color.rgb(0,78,152), Color.rgb(10,96,196), Color.rgb(255,255,255), Color.rgb(90,220,60), Color.rgb(170,205,250), Color.rgb(120,170,235), Color.rgb(255,120,60)),
+        new ColorTheme("TEAL", false,
+            Color.rgb(8,28,30), Color.rgb(14,44,46), Color.rgb(220,245,240), Color.rgb(0,200,170), Color.rgb(120,160,155), Color.rgb(40,90,88), Color.rgb(255,120,90)),
+        new ColorTheme("SUNSET", false,
+            Color.rgb(30,14,10), Color.rgb(48,24,18), Color.rgb(255,236,214), Color.rgb(255,140,40), Color.rgb(176,128,104), Color.rgb(120,62,40), Color.rgb(255,90,70)),
+        new ColorTheme("MATRIX", false,
+            Color.rgb(0,8,0), Color.rgb(8,24,8), Color.rgb(190,255,190), Color.rgb(0,255,70), Color.rgb(80,150,80), Color.rgb(20,90,30), Color.rgb(255,90,90)),
+        new ColorTheme("PAPER", true,
+            Color.rgb(244,241,234), Color.rgb(255,255,255), Color.rgb(24,24,24), Color.rgb(200,40,60), Color.rgb(110,108,102), Color.rgb(200,194,182), Color.rgb(190,40,40))
+    };
+
+    // Current colors, set from the selected theme in applyTheme().
+    private int BG, PANEL, CREAM, RED, MUTED, EDGE, NEG;
+    private int themeIndex = 0;
+
     private LinearLayout root;
     private boolean built;
     private TextView timeView, dateView;
@@ -92,6 +117,16 @@ public class HomeActivity extends Activity {
         }
     };
 
+    private static class ColorTheme {
+        final String name;
+        final boolean light;
+        final int bg, panel, text, accent, muted, edge, neg;
+        ColorTheme(String name, boolean light, int bg, int panel, int text, int accent, int muted, int edge, int neg) {
+            this.name = name; this.light = light; this.bg = bg; this.panel = panel; this.text = text;
+            this.accent = accent; this.muted = muted; this.edge = edge; this.neg = neg;
+        }
+    }
+
     private static class AppEntry {
         final String label, pkg;
         final ResolveInfo ri;
@@ -105,8 +140,10 @@ public class HomeActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         try {
-            getWindow().setStatusBarColor(BG);
-            getWindow().setNavigationBarColor(BG);
+            themeIndex = getSharedPreferences("noirdeck", MODE_PRIVATE).getInt("theme", 0);
+            if (themeIndex < 0 || themeIndex >= THEMES.length) themeIndex = 0;
+            applyTheme(THEMES[themeIndex]);
+
             ScrollView scroll = new ScrollView(this);
             scroll.setFillViewport(true);
             scroll.setBackgroundColor(BG);
@@ -140,6 +177,28 @@ public class HomeActivity extends Activity {
             err.setPadding(30, 30, 30, 30);
             setContentView(err);
         }
+    }
+
+    private void applyTheme(ColorTheme t) {
+        BG = t.bg;
+        PANEL = t.panel;
+        CREAM = t.text;
+        RED = t.accent;
+        MUTED = t.muted;
+        EDGE = t.edge;
+        NEG = t.neg;
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
+        if (Build.VERSION.SDK_INT >= 30 && getWindow().getInsetsController() != null) {
+            // Dark status and navigation icons on light themes, light icons on dark themes.
+            int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            getWindow().getInsetsController().setSystemBarsAppearance(t.light ? mask : 0, mask);
+        }
+    }
+
+    private void chooseTheme(int idx) {
+        getSharedPreferences("noirdeck", MODE_PRIVATE).edit().putInt("theme", idx).apply();
+        recreate(); // rebuilds the page with the new colors and reloads the data
     }
 
     @Override
@@ -373,7 +432,7 @@ public class HomeActivity extends Activity {
     private void setQuote(int i, double price, double change) {
         quotePrice[i].setText(String.format(Locale.US, "%,.2f", price));
         quoteChange[i].setText(String.format(Locale.US, "%+.2f %%", change));
-        quoteChange[i].setTextColor(change >= 0 ? CREAM : RED);
+        quoteChange[i].setTextColor(change >= 0 ? CREAM : NEG);
     }
 
     private void setQuoteError(int i) {
@@ -382,9 +441,9 @@ public class HomeActivity extends Activity {
         quoteChange[i].setTextColor(MUTED);
     }
 
-    // ----- Opening apps from tiles -----
+    // ----- Opening apps from tiles and icons -----
 
-    // Tries the system category first (the app that declares itself as weather/gallery/music),
+    // Tries the system category first (the app that declares itself as weather/gallery/music/...),
     // then an installed app whose name contains one of the keywords, then the fallback.
     private void openAppOr(String category, String[] keywords, Runnable fallback) {
         Intent i = new Intent(Intent.ACTION_MAIN);
@@ -420,6 +479,24 @@ public class HomeActivity extends Activity {
         openAppOr("android.intent.category.APP_MUSIC",
             new String[]{"music", "hudb", "prehr", "spotify"},
             () -> toast("No music app installed"));
+    }
+
+    private void openMessages() {
+        openAppOr("android.intent.category.APP_MESSAGING",
+            new String[]{"správy", "spravy", "messages", "sms"},
+            () -> startSafely(new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:")), "No messages app"));
+    }
+
+    private void openContacts() {
+        openAppOr("android.intent.category.APP_CONTACTS",
+            new String[]{"kontakt", "contacts"},
+            () -> startSafely(new Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI), "No contacts app"));
+    }
+
+    private void openBrowser() {
+        openAppOr("android.intent.category.APP_BROWSER",
+            new String[]{"chrome", "browser", "prehlia", "internet"},
+            () -> openUrl("https://www.google.com"));
     }
 
     private void openUrl(String url) {
@@ -561,6 +638,57 @@ public class HomeActivity extends Activity {
         }
     }
 
+    // Line icons drawn in the theme's text color. kind: 0 phone, 1 envelope, 2 person, 3 globe.
+    private class IconView extends View {
+        private final int kind;
+        IconView(int kind) { super(HomeActivity.this); this.kind = kind; }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth(), h = getHeight();
+            float s = Math.min(w, h);
+            float x0 = (w - s) / 2f, y0 = (h - s) / 2f;
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(dp(2));
+            p.setStrokeJoin(Paint.Join.ROUND);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setColor(CREAM);
+            switch (kind) {
+                case 0: {
+                    RectF body = new RectF(x0 + s * 0.28f, y0 + s * 0.06f, x0 + s * 0.72f, y0 + s * 0.94f);
+                    canvas.drawRoundRect(body, s * 0.08f, s * 0.08f, p);
+                    canvas.drawLine(x0 + s * 0.42f, y0 + s * 0.78f, x0 + s * 0.58f, y0 + s * 0.78f, p);
+                    break;
+                }
+                case 1: {
+                    RectF env = new RectF(x0 + s * 0.08f, y0 + s * 0.22f, x0 + s * 0.92f, y0 + s * 0.78f);
+                    canvas.drawRect(env, p);
+                    Path v = new Path();
+                    v.moveTo(env.left, env.top);
+                    v.lineTo(x0 + s * 0.5f, y0 + s * 0.52f);
+                    v.lineTo(env.right, env.top);
+                    canvas.drawPath(v, p);
+                    break;
+                }
+                case 2: {
+                    canvas.drawCircle(x0 + s * 0.5f, y0 + s * 0.3f, s * 0.18f, p);
+                    RectF shoulders = new RectF(x0 + s * 0.18f, y0 + s * 0.56f, x0 + s * 0.82f, y0 + s * 1.2f);
+                    canvas.drawArc(shoulders, 180, 180, false, p);
+                    break;
+                }
+                default: {
+                    float cx = x0 + s / 2f, cy = y0 + s / 2f, r = s * 0.42f;
+                    canvas.drawCircle(cx, cy, r, p);
+                    canvas.drawOval(new RectF(cx - r * 0.5f, cy - r, cx + r * 0.5f, cy + r), p);
+                    canvas.drawLine(cx - r, cy, cx + r, cy, p);
+                    break;
+                }
+            }
+        }
+    }
+
     private void buildHome() {
         // Header
         LinearLayout top = new LinearLayout(this);
@@ -580,6 +708,14 @@ public class HomeActivity extends Activity {
         root.addView(dateView);
         updateClock();
         gap(14);
+
+        // Quick actions: call, messages, contacts, browser
+        LinearLayout dock = hRow();
+        quickAction(dock, 0, "CALL", () -> startSafely(new Intent(Intent.ACTION_DIAL), "No phone app"));
+        quickAction(dock, 1, "MESSAGES", this::openMessages);
+        quickAction(dock, 2, "CONTACTS", this::openContacts);
+        quickAction(dock, 3, "BROWSER", this::openBrowser);
+        gap(10);
 
         // Row 1: halftone sun (tap = gallery) on the left, weather and status on the right
         LinearLayout row1 = hRow();
@@ -639,9 +775,23 @@ public class HomeActivity extends Activity {
         LinearLayout news = tile(root, 0);
         news.addView(heading("Aktuality.sk  ·  najnovšie správy"));
         for (int i = 0; i < 3; i++) news.addView(newsItem(i));
-        TextView newsFooter = text("Tap a headline to read it  ·  tap here to refresh", 8, MUTED, false);
-        news.addView(newsFooter);
+        news.addView(text("Tap a headline to read it  ·  tap here to refresh", 8, MUTED, false));
         news.setOnClickListener(v -> net.execute(this::loadNews));
+
+        // Color theme picker: each swatch previews the theme, tap to apply and save it
+        LinearLayout themes = tile(root, 0);
+        themes.addView(heading("Color theme  ·  " + THEMES[themeIndex].name));
+        for (int r = 0; r < 2; r++) {
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            line.setPadding(0, dp(8), 0, 0);
+            for (int c = 0; c < 4; c++) {
+                int idx = r * 4 + c;
+                if (idx < THEMES.length) line.addView(swatch(idx), new LinearLayout.LayoutParams(0, -2, 1f));
+                else line.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+            }
+            themes.addView(line);
+        }
 
         // App index button
         TextView appIndex = text("OPEN APP INDEX     ↗", 10, CREAM, true);
@@ -657,6 +807,55 @@ public class HomeActivity extends Activity {
 
         built = true;
         refreshAll();
+    }
+
+    private void quickAction(LinearLayout row, int kind, String label, Runnable action) {
+        LinearLayout t = tile(row, 84);
+        t.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(dp(34), dp(34));
+        il.gravity = Gravity.CENTER_HORIZONTAL;
+        t.addView(new IconView(kind), il);
+        TextView l = text(label, 9, CREAM, true);
+        l.setLetterSpacing(.12f);
+        LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(-2, -2);
+        ll.gravity = Gravity.CENTER_HORIZONTAL;
+        ll.topMargin = dp(8);
+        t.addView(l, ll);
+        t.setOnClickListener(v -> action.run());
+    }
+
+    private LinearLayout swatch(int idx) {
+        ColorTheme t = THEMES[idx];
+        boolean selected = idx == themeIndex;
+        LinearLayout s = new LinearLayout(this);
+        s.setOrientation(LinearLayout.VERTICAL);
+        s.setPadding(dp(2), dp(2), dp(2), dp(2));
+
+        LinearLayout preview = new LinearLayout(this);
+        preview.setOrientation(LinearLayout.VERTICAL);
+        preview.setPadding(dp(5), dp(4), dp(5), dp(5));
+        preview.setBackground(box(t.bg, selected ? t.accent : t.edge));
+        addBar(preview, t.accent, 24, 5);
+        addBar(preview, t.panel, -1, 12);
+        addBar(preview, t.text, 16, 3);
+        s.addView(preview, new LinearLayout.LayoutParams(-1, dp(46)));
+
+        TextView name = text(t.name, 8, selected ? t.accent : MUTED, true);
+        name.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams nl = new LinearLayout.LayoutParams(-1, -2);
+        nl.topMargin = dp(4);
+        s.addView(name, nl);
+
+        s.setOnClickListener(v -> chooseTheme(idx));
+        return s;
+    }
+
+    private void addBar(LinearLayout p, int color, int wDp, int hDp) {
+        View v = new View(this);
+        v.setBackgroundColor(color);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(wDp < 0 ? -1 : dp(wDp), dp(hDp));
+        lp.topMargin = dp(4);
+        p.addView(v, lp);
     }
 
     private LinearLayout newsItem(int i) {
